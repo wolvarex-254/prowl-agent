@@ -22,6 +22,27 @@ The agent owns only its own audit tables (created at startup when
 Without `DATABASE_URL` the agent still runs and audits to
 `backend/data/audit.jsonl` (with a startup warning).
 
+## Dashboard
+
+The console follows ProwlPay's dashboard structure
+(`src/components/DashboardLayout.tsx`, modelled on ProwlPay's
+`DashboardLayout`): a fixed left sidebar (Overview, Tickets, Settings)
+with active-item highlighting, a slim top header, and a scrollable main
+area (`p-4 sm:p-6 max-w-7xl mx-auto`).
+
+- `/` **Overview** — stat cards (total / open / escalated / AI-handled),
+  agent status (threshold, auto-reply, channel, audit DB), and recent
+  tickets. All numbers come from `GET /api/overview`, which counts real
+  tickets via ProwlPay (`meta.total` per status) and real AI decisions
+  from the agent's own `ai_decisions` audit table. No mock data.
+- `/tickets` **Inbox** — status/category filters, refresh, ticket table
+  (ticket, subject, merchant, category, amount, AI status, status,
+  opened). Deep-linkable, e.g. `/tickets?status=OPEN`.
+- `/tickets/:id` **Ticket detail** — triage, approve & send draft,
+  escalate.
+- `/settings` **Settings** — escalation threshold, auto-reply, channel
+  (read-only; driven by VPS `.env`).
+
 ## How triage / escalation works
 
 `backend/src/triage.js` — pure function, no I/O:

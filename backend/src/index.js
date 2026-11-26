@@ -20,7 +20,7 @@ const path = require('path');
 
 const prowlpay = require('./prowlpay');
 const { triage } = require('./triage');
-const { initDb, logDecision, hasDb } = require('./db');
+const { initDb, logDecision, hasDb, getDecisionStats } = require('./db');
 
 const PORT = parseInt(process.env.PORT || '5006', 10);
 const ESCALATION_AMOUNT_KES = parseInt(process.env.AGENT_ESCALATION_AMOUNT_KES || '50000', 10);
@@ -97,6 +97,61 @@ app.get('/api/config', staffAuth, (req, res) => {
       db: hasDb(),
     },
   });
+});
+
+// ---------------------------------------------------------------- overview
+// GET /api/overview — dashboard stats, all from real sources, no mock data:
+// ticket counts from ProwlPay (meta.total per status filter), recent
+// tickets newest-first from ProwlPay, AI counts from the agent's own
+// ai_decisions audit table (Postgres, JSONL fallback), config from env.
+app.get('/api/overview', staffAuth, async (req, res) => {
+  try {
+    const [all, open, inProgress, resolved, closed, recent] = await Promise.all([
+      prowlpay.listTickets({ limit: '1' }),
+      prowlpay.listTickets({ status: 'OPEN', limit: '1' }),
+      prowlpay.listTickets({ status: 'IN_PROGRESS', limit: '1' }),
+      prowlpay.listTickets({ status: 'RESOLVED', limit: '1' }),
+      prowlpay.listTickets({ status: 'CLOSED', limit: '1' }),
+      prowlpay.listTickets({ limit: '6' }),
+    ]);
+    const total = all.meta?.total ?? (recent.data || []).length;
+    const ai = await getDecisionStats();
+    // Escalated tickets: exact when the whole ticket set fits in one page
+    // (ProwlPay agent API caps limit at 100); otherwise fall back to the
+    // agent's own escalation decision count.
+    let escalated = ai.escalated;
+    let escalatedExact = false;
+    if (total <= 100) {
+      const wide = total > 6 ? await prowlpay.listTickets({ limit: '100' }) : recent;
+      escalated = (wide.data || []).filter((t) => t.aiStatus === 'ESCALATED').length;
+      escalatedExact = true;
+    }
+    res.json({
+      success: true,
+      data: {
+        tickets: {
+          total,
+          open: open.meta?.total ?? 0,
+          inProgress: inProgress.meta?.total ?? 0,
+          resolved: resolved.meta?.total ?? 0,
+          closed: closed.meta?.total ?? 0,
+          escalated,
+          escalatedExact,
+        },
+        ai,
+        config: {
+          escalationAmountKes: ESCALATION_AMOUNT_KES,
+          autoReplyEnabled: AUTO_REPLY_ENABLED,
+          channelDefault: 'per-ticket, else WhatsApp if merchant has a phone, else email, else in-app',
+          prowlpayApi: prowlpay.baseUrl,
+          db: hasDb(),
+        },
+        recent: recent.data || [],
+      },
+    });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
 });
 
 // ---------------------------------------------------------------- tickets (proxy)

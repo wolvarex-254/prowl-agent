@@ -79,4 +79,37 @@ async function logDecision({ ticketId, ticketNumber, decision, reason, confidenc
   }
 }
 
-module.exports = { initDb, logDecision, hasDb: () => !!pool };
+async function getDecisionStats() {
+  const zero = { triaged: 0, handled: 0, escalated: 0 };
+  const tally = (decision, counts) => {
+    if (typeof decision !== 'string') return;
+    if (decision.startsWith('TRIAGE:')) counts.triaged += 1;
+    else if (decision === 'AUTO_REPLY') counts.handled += 1;
+    else if (decision === 'AUTO_ESCALATE' || decision === 'MANUAL_ESCALATE') counts.escalated += 1;
+  };
+  if (pool) {
+    try {
+      const { rows } = await pool.query(
+        'SELECT decision, COUNT(*)::int AS c FROM ai_decisions GROUP BY decision',
+      );
+      const counts = { ...zero };
+      for (const r of rows) for (let i = 0; i < r.c; i += 1) tally(r.decision, counts);
+      return counts;
+    } catch (err) {
+      console.error('[Agent DB] failed to read ai_decision stats, falling back to JSONL:', err.message);
+    }
+  }
+  try {
+    if (!fs.existsSync(JSONL_PATH)) return zero;
+    const counts = { ...zero };
+    for (const line of fs.readFileSync(JSONL_PATH, 'utf8').split('\n').filter(Boolean)) {
+      try { tally(JSON.parse(line).decision, counts); } catch { /* skip bad line */ }
+    }
+    return counts;
+  } catch (err) {
+    console.error('[Agent DB] failed to read JSONL audit stats:', err.message);
+    return zero;
+  }
+}
+
+module.exports = { initDb, logDecision, hasDb: () => !!pool, getDecisionStats };

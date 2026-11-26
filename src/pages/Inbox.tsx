@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { RefreshCw } from 'lucide-react';
 import { api, Ticket } from '../api';
 
 const STATUSES = ['', 'OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'];
@@ -13,14 +14,16 @@ function statusBadge(status: string) {
 }
 
 export default function Inbox() {
+  const [searchParams] = useSearchParams();
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [total, setTotal] = useState(0);
-  const [status, setStatus] = useState('');
+  // Overview stat cards deep-link here, e.g. /tickets?status=OPEN.
+  const [status, setStatus] = useState(() => searchParams.get('status') || '');
   const [category, setCategory] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  useEffect(() => {
+  const load = useCallback(() => {
     setLoading(true);
     setError('');
     api
@@ -33,6 +36,8 @@ export default function Inbox() {
       .finally(() => setLoading(false));
   }, [status, category]);
 
+  useEffect(load, [load]);
+
   return (
     <div>
       <div className="page-header">
@@ -40,6 +45,9 @@ export default function Inbox() {
           <h1 className="page-title">Support inbox</h1>
           <p className="page-sub">{total} ticket{total === 1 ? '' : 's'} · ProwlPay is the source of truth</p>
         </div>
+        <button className="btn-ghost" onClick={load} disabled={loading}>
+          <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Refresh
+        </button>
       </div>
 
       <div className="card mb-4 flex flex-wrap gap-3">
@@ -61,15 +69,27 @@ export default function Inbox() {
         </div>
       </div>
 
-      {error && <div className="card mb-4 text-sm text-red-600">{error}</div>}
-      {loading && <div className="card text-sm text-gray-500">Loading tickets…</div>}
+      {error && (
+        <div className="card mb-4 text-sm text-red-600 flex items-center justify-between gap-3">
+          <span>{error}</span>
+          <button className="btn-ghost flex-shrink-0" onClick={load}>Retry</button>
+        </div>
+      )}
+      {loading && (
+        <div className="card !p-0 overflow-hidden">
+          <div className="p-4 space-y-3">
+            {['a', 'b', 'c', 'd', 'e'].map((k) => <div key={k} className="skeleton h-8 w-full" />)}
+          </div>
+        </div>
+      )}
       {!loading && tickets.length === 0 && !error && (
         <div className="card text-sm text-gray-500">No tickets match these filters.</div>
       )}
 
       {!loading && tickets.length > 0 && (
         <div className="card !p-0 overflow-hidden">
-          <table className="w-full">
+          <div className="overflow-x-auto">
+          <table className="w-full min-w-[720px]">
             <thead>
               <tr>
                 <th className="table-th">Ticket</th>
@@ -79,6 +99,7 @@ export default function Inbox() {
                 <th className="table-th">Amount</th>
                 <th className="table-th">AI</th>
                 <th className="table-th">Status</th>
+                <th className="table-th">Opened</th>
               </tr>
             </thead>
             <tbody>
@@ -95,10 +116,12 @@ export default function Inbox() {
                   <td className="table-td">{t.amount != null ? `KES ${Number(t.amount).toLocaleString()}` : '—'}</td>
                   <td className="table-td">{t.aiStatus ? <span className="badge-blue">{t.aiStatus}</span> : '—'}</td>
                   <td className="table-td">{statusBadge(t.status)}</td>
+                  <td className="table-td text-gray-500 whitespace-nowrap">{new Date(t.createdAt).toLocaleDateString()}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
     </div>

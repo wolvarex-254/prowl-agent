@@ -103,7 +103,7 @@ export default function TicketDetail() {
 
   return (
     <div>
-      <Link to="/" className="text-sm text-wolf-600 dark:text-wolf-300">← Back to inbox</Link>
+      <Link to="/tickets" className="text-sm text-wolf-600 dark:text-wolf-300">← Back to inbox</Link>
       <div className="page-header mt-3">
         <div>
           <h1 className="page-title">{ticket.ticketNumber} — {ticket.subject}</h1>

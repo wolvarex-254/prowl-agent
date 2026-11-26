@@ -38,6 +38,7 @@ export const api = {
     localStorage.removeItem('prowl-agent-token');
   },
   config: () => call('/api/config'),
+  overview: () => call('/api/overview'),
   listTickets: (params: Record<string, string> = {}) => {
     const q = new URLSearchParams(params).toString();
     return call(`/api/tickets${q ? `?${q}` : ''}`);
@@ -49,6 +50,27 @@ export const api = {
   escalate: (id: string, body: { reason: string; escalatedTo?: string }) =>
     call(`/api/tickets/${encodeURIComponent(id)}/escalate`, { method: 'POST', body: JSON.stringify(body) }),
 };
+
+export interface OverviewData {
+  tickets: {
+    total: number;
+    open: number;
+    inProgress: number;
+    resolved: number;
+    closed: number;
+    escalated: number;
+    escalatedExact: boolean;
+  };
+  ai: { triaged: number; handled: number; escalated: number };
+  config: {
+    escalationAmountKes: number;
+    autoReplyEnabled: boolean;
+    channelDefault: string;
+    prowlpayApi: string;
+    db: boolean;
+  };
+  recent: Ticket[];
+}
 
 export interface Ticket {
   id: string;

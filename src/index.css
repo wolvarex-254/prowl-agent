@@ -28,4 +28,5 @@
   .table-th    { @apply text-left py-3 px-4 text-xs font-medium text-gray-400 uppercase tracking-wide; }
   .table-td    { @apply py-3 px-4 text-sm; }
   .table-row   { @apply border-t border-gray-50 transition-colors; }
+  .skeleton    { @apply animate-pulse bg-gray-100 dark:bg-gray-800 rounded; }
 }
