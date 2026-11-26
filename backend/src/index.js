@@ -1,0 +1,238 @@
+// Prowl Agent v1 — AI support-ticket agent for ProwlPay.
+// Separate service (agent.prowlpay.co.ke). ProwlPay is the single source of
+// truth for tickets: this service reads tickets and writes replies /
+// escalation back through the ProwlPay agent API only. It never writes to
+// the ProwlPay database and never touches money/Daraja code.
+//
+// Auto-reply is OFF by default (AGENT_AUTO_REPLY_ENABLED=false). The agent
+// must NOT auto-send unless that flag is true AND the ticket triages
+// LOW_RISK. Staff can always review a draft and send it manually from the
+// Inbox UI, which calls the same guarded endpoint.
+require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '.env') });
+require('dotenv').config();
+
+const express = require('express');
+const helmet = require('helmet');
+const cors = require('cors');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const prowlpay = require('./prowlpay');
+const { triage } = require('./triage');
+const { initDb, logDecision, hasDb } = require('./db');
+
+const PORT = parseInt(process.env.PORT || '5006', 10);
+const ESCALATION_AMOUNT_KES = parseInt(process.env.AGENT_ESCALATION_AMOUNT_KES || '50000', 10);
+const AUTO_REPLY_ENABLED = String(process.env.AGENT_AUTO_REPLY_ENABLED || 'false').toLowerCase() === 'true';
+const ADMIN_PASSWORD = (process.env.AGENT_ADMIN_PASSWORD || '').trim();
+
+const app = express();
+app.use(helmet({ contentSecurityPolicy: false }));
+app.use(cors());
+app.use(express.json({ limit: '1mb' }));
+
+// ---------------------------------------------------------------- staff auth
+// v1-only: a single staff password from env (AGENT_ADMIN_PASSWORD). NOT
+// production-grade SSO — see README. Sessions are random tokens held in
+// memory with a 12h expiry.
+const sessions = new Map(); // token -> expiresAt
+
+function staffAuth(req, res, next) {
+  if (!ADMIN_PASSWORD) {
+    return res.status(503).json({ success: false, message: 'Staff login is not configured (AGENT_ADMIN_PASSWORD)' });
+  }
+  const token = (req.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+  const expiresAt = token ? sessions.get(token) : undefined;
+  if (!token || !expiresAt || expiresAt < Date.now()) {
+    if (token) sessions.delete(token);
+    return res.status(401).json({ success: false, message: 'Staff login required' });
+  }
+  return next();
+}
+
+app.post('/api/auth/login', (req, res) => {
+  if (!ADMIN_PASSWORD) {
+    return res.status(503).json({ success: false, message: 'Staff login is not configured' });
+  }
+  const { password } = req.body || {};
+  // Constant-time comparison against the env password.
+  const a = Buffer.from(String(password || ''));
+  const b = Buffer.from(ADMIN_PASSWORD);
+  const match = a.length === b.length && crypto.timingSafeEqual(a, b);
+  if (!match) return res.status(401).json({ success: false, message: 'Invalid password' });
+  const token = crypto.randomBytes(32).toString('hex');
+  sessions.set(token, Date.now() + 12 * 60 * 60 * 1000);
+  res.json({ success: true, token });
+});
+
+app.post('/api/auth/logout', staffAuth, (req, res) => {
+  const token = (req.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+  sessions.delete(token);
+  res.json({ success: true });
+});
+
+// ---------------------------------------------------------------- health/config
+app.get('/health', (req, res) => {
+  res.json({
+    ok: true,
+    service: 'prowl-agent',
+    version: '1.0.0',
+    prowlpayApi: prowlpay.baseUrl,
+    tokenConfigured: prowlpay.tokenConfigured(),
+    db: hasDb(),
+    autoReplyEnabled: AUTO_REPLY_ENABLED,
+    escalationAmountKes: ESCALATION_AMOUNT_KES,
+  });
+});
+
+app.get('/api/config', staffAuth, (req, res) => {
+  res.json({
+    success: true,
+    data: {
+      escalationAmountKes: ESCALATION_AMOUNT_KES,
+      autoReplyEnabled: AUTO_REPLY_ENABLED,
+      channelDefault: 'per-ticket, else WhatsApp if merchant has a phone, else email, else in-app',
+      prowlpayApi: prowlpay.baseUrl,
+      db: hasDb(),
+    },
+  });
+});
+
+// ---------------------------------------------------------------- tickets (proxy)
+app.get('/api/tickets', staffAuth, async (req, res) => {
+  try {
+    const data = await prowlpay.listTickets(req.query);
+    res.json(data);
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+});
+
+app.get('/api/tickets/:id', staffAuth, async (req, res) => {
+  try {
+    const data = await prowlpay.getTicket(req.params.id);
+    res.json(data);
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+});
+
+// ---------------------------------------------------------------- triage
+async function runTriage(ticketId) {
+  const { data: ticket } = await prowlpay.getTicket(ticketId);
+  let lookup = null;
+  if (ticket.transactionReference || ticket.amount != null) {
+    try {
+      const res = await prowlpay.lookupTransaction({
+        ticket_id: ticket.id,
+        reference: ticket.transactionReference || undefined,
+        amount: ticket.amount != null ? ticket.amount : undefined,
+      });
+      lookup = res.data || null;
+    } catch (err) {
+      console.error('[Agent] transaction lookup failed (triage continues without it):', err.message);
+    }
+  }
+  const result = triage(ticket, lookup, ESCALATION_AMOUNT_KES);
+  return { ticket, lookup, result };
+}
+
+app.post('/api/tickets/:id/triage', staffAuth, async (req, res) => {
+  try {
+    const { ticket, lookup, result } = await runTriage(req.params.id);
+    await logDecision({
+      ticketId: ticket.id,
+      ticketNumber: ticket.ticketNumber,
+      decision: `TRIAGE:${result.decision}`,
+      reason: result.reason,
+      confidence: result.confidence,
+      channel: result.channel,
+    });
+    res.json({ success: true, data: { ticketNumber: ticket.ticketNumber, ...result, lookup } });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+});
+
+// ---------------------------------------------------------------- auto-reply
+// Guarded: refuses unless AGENT_AUTO_REPLY_ENABLED=true. Even then it only
+// sends when triage says LOW_RISK; anything else is escalated instead.
+// `manual: true` in the body means a staff member approved the draft in the
+// UI — it still requires LOW_RISK triage, and is logged as a manual send.
+app.post('/api/tickets/:id/auto-reply', staffAuth, async (req, res) => {
+  try {
+    if (!AUTO_REPLY_ENABLED && !req.body?.manual) {
+      return res.status(403).json({
+        success: false,
+        message: 'Auto-reply is disabled (AGENT_AUTO_REPLY_ENABLED=false). Enable it to let the agent send low-risk replies on its own; staff can still send an approved draft manually.',
+      });
+    }
+    const { ticket, result } = await runTriage(req.params.id);
+    await logDecision({
+      ticketId: ticket.id,
+      ticketNumber: ticket.ticketNumber,
+      decision: result.decision === 'LOW_RISK' ? 'AUTO_REPLY' : 'AUTO_ESCALATE',
+      reason: result.reason,
+      confidence: result.confidence,
+      channel: result.channel,
+    });
+
+    if (result.decision === 'ESCALATE') {
+      const escalated = await prowlpay.escalateTicket(ticket.id, {
+        reason: `Auto-escalated by Prowl Agent: ${result.escalationReason}`,
+        escalatedTo: null,
+      });
+      return res.json({ success: true, data: { action: 'escalated', triage: result, prowlpay: escalated.data } });
+    }
+
+    const message = (req.body?.message || result.draftReply || '').trim();
+    if (!message) return res.status(400).json({ success: false, message: 'No reply draft available' });
+    const replied = await prowlpay.replyToTicket(ticket.id, {
+      message,
+      channel: req.body?.channel || result.channel,
+      status: 'IN_PROGRESS',
+    });
+    return res.json({ success: true, data: { action: 'replied', triage: result, prowlpay: replied.data } });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+});
+
+// ---------------------------------------------------------------- escalate (manual)
+app.post('/api/tickets/:id/escalate', staffAuth, async (req, res) => {
+  try {
+    const { reason, escalatedTo } = req.body || {};
+    if (!reason?.trim()) return res.status(400).json({ success: false, message: 'Escalation reason is required' });
+    const data = await prowlpay.escalateTicket(req.params.id, { reason: reason.trim(), escalatedTo });
+    await logDecision({
+      ticketId: req.params.id,
+      ticketNumber: data.data?.ticket?.ticketNumber || null,
+      decision: 'MANUAL_ESCALATE',
+      reason: reason.trim(),
+      confidence: null,
+      channel: null,
+    });
+    res.json(data);
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+});
+
+// ---------------------------------------------------------------- frontend
+const distDir = path.join(__dirname, '..', '..', 'dist');
+if (fs.existsSync(distDir)) {
+  app.use(express.static(distDir));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api') || req.path === '/health') return next();
+    res.sendFile(path.join(distDir, 'index.html'));
+  });
+} else {
+  app.get('/', (req, res) => res.json({ ok: true, service: 'prowl-agent', ui: 'frontend not built — run npm run build' }));
+}
+
+initDb().catch((err) => console.error('[Agent DB] init failed, continuing with JSONL fallback:', err.message));
+
+app.listen(PORT, '127.0.0.1', () => {
+  console.log(`[Agent] prowl-agent listening on 127.0.0.1:${PORT} (auto-reply ${AUTO_REPLY_ENABLED ? 'ENABLED' : 'OFF'}, escalation threshold KES ${ESCALATION_AMOUNT_KES})`);
+});

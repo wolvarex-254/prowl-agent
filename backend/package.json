@@ -1,0 +1,1 @@
+{"dependencies":{"cors":"^2.8.5","dotenv":"^16.6.1","express":"^4.19.2","helmet":"^8.2.0","pg":"^8.21.0"},"main":"src/index.js","name":"prowl-agent-backend","private":true,"scripts":{"dev":"node --watch src/index.js","start":"node src/index.js"},"type":"commonjs","version":"1.0.0"}

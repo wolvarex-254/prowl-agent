@@ -1,0 +1,31 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body { @apply bg-gray-50 text-gray-900 dark:bg-gray-950 dark:text-gray-100; }
+  h1,h2,h3,h4 { @apply font-medium; }
+}
+
+@layer components {
+  /* Component utilities copied from ProwlPay src/index.css */
+  .btn-primary { @apply bg-wolf-500 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-wolf-600 transition-colors flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed; }
+  .btn-outline { @apply border border-wolf-500 text-wolf-500 dark:text-wolf-300 dark:border-wolf-500 px-4 py-2 rounded-lg text-sm font-medium hover:bg-wolf-50 transition-colors; }
+  .btn-ghost   { @apply border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 px-3 py-1.5 rounded-lg text-xs hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors; }
+  .btn-danger  { @apply bg-red-500 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-red-600 transition-colors flex items-center gap-2; }
+  .input       { @apply w-full border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:border-wolf-500 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder:text-gray-400 dark:placeholder:text-gray-500 transition-colors; }
+  .label       { @apply block text-sm text-gray-500 dark:text-gray-400 mb-1.5; }
+  .card        { @apply bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 rounded-xl p-5; }
+  .select      { @apply w-full border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:border-wolf-500 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 transition-colors; }
+  .badge-green { @apply inline-flex items-center gap-1 bg-wolf-50 text-wolf-600 text-xs px-2.5 py-1 rounded-full font-medium; }
+  .badge-amber { @apply inline-flex items-center gap-1 bg-amber-50 text-amber-700 text-xs px-2.5 py-1 rounded-full font-medium; }
+  .badge-red   { @apply inline-flex items-center gap-1 bg-red-50 text-red-600 text-xs px-2.5 py-1 rounded-full font-medium; }
+  .badge-gray  { @apply inline-flex items-center gap-1 bg-gray-100 text-gray-600 text-xs px-2.5 py-1 rounded-full font-medium; }
+  .badge-blue  { @apply inline-flex items-center gap-1 bg-blue-50 text-blue-600 text-xs px-2.5 py-1 rounded-full font-medium; }
+  .page-header { @apply flex items-center justify-between mb-6; }
+  .page-title  { @apply text-lg font-medium text-gray-900 dark:text-white; }
+  .page-sub    { @apply text-sm text-gray-400 dark:text-gray-500 mt-0.5; }
+  .table-th    { @apply text-left py-3 px-4 text-xs font-medium text-gray-400 uppercase tracking-wide; }
+  .table-td    { @apply py-3 px-4 text-sm; }
+  .table-row   { @apply border-t border-gray-50 transition-colors; }
+}
