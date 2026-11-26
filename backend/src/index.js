@@ -4,10 +4,12 @@
 // escalation back through the ProwlPay agent API only. It never writes to
 // the ProwlPay database and never touches money/Daraja code.
 //
-// Auto-reply is OFF by default (AGENT_AUTO_REPLY_ENABLED=false). The agent
-// must NOT auto-send unless that flag is true AND the ticket triages
-// LOW_RISK. Staff can always review a draft and send it manually from the
-// Inbox UI, which calls the same guarded endpoint.
+// Auto-reply is OFF by default (AGENT_AUTO_REPLY_ENABLED=false). Staff can
+// flip it in Settings (POST /api/config/auto-reply), which persists the
+// choice in escalation_config and overrides the env default. The agent
+// must NOT auto-send unless the effective value is true AND the ticket
+// triages LOW_RISK. Staff can always review a draft and send it manually
+// from the Inbox UI, which calls the same guarded endpoint.
 require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '.env') });
 require('dotenv').config();
 
@@ -21,11 +23,36 @@ const path = require('path');
 const prowlpay = require('./prowlpay');
 const { triage } = require('./triage');
 const ai = require('./ai');
-const { initDb, logDecision, hasDb, getDecisionStats } = require('./db');
+const { initDb, logDecision, hasDb, getDecisionStats, getConfig, setConfig } = require('./db');
 
 const PORT = parseInt(process.env.PORT || '5006', 10);
 const ESCALATION_AMOUNT_KES = parseInt(process.env.AGENT_ESCALATION_AMOUNT_KES || '50000', 10);
-const AUTO_REPLY_ENABLED = String(process.env.AGENT_AUTO_REPLY_ENABLED || 'false').toLowerCase() === 'true';
+const AUTO_REPLY_DEFAULT = String(process.env.AGENT_AUTO_REPLY_ENABLED || 'false').toLowerCase() === 'true';
+// Effective auto-reply state. A value stored in escalation_config by the
+// Settings toggle ('auto_reply_enabled') overrides the env default and
+// survives restarts; the env var is only the default when nothing is
+// stored. Resolved from the DB on every check so health / config /
+// overview / the auto-reply guard can never disagree.
+let autoReplyEnabled = AUTO_REPLY_DEFAULT;
+async function effectiveAutoReplyEnabled() {
+  try {
+    const stored = await getConfig('auto_reply_enabled');
+    if (stored != null) {
+      autoReplyEnabled = stored === 'true';
+      return autoReplyEnabled;
+    }
+  } catch (err) {
+    console.error('[Agent] failed to read auto-reply config, using in-memory value:', err.message);
+  }
+  return autoReplyEnabled;
+}
+async function autoReplySource() {
+  try {
+    return (await getConfig('auto_reply_enabled')) != null ? 'settings-toggle' : 'env-default';
+  } catch {
+    return 'env-default';
+  }
+}
 const ADMIN_PASSWORD = (process.env.AGENT_ADMIN_PASSWORD || '').trim();
 
 const app = express();
@@ -74,7 +101,7 @@ app.post('/api/auth/logout', staffAuth, (req, res) => {
 });
 
 // ---------------------------------------------------------------- health/config
-app.get('/health', (req, res) => {
+app.get('/health', async (req, res) => {
   res.json({
     ok: true,
     service: 'prowl-agent',
@@ -82,19 +109,20 @@ app.get('/health', (req, res) => {
     prowlpayApi: prowlpay.baseUrl,
     tokenConfigured: prowlpay.tokenConfigured(),
     db: hasDb(),
-    autoReplyEnabled: AUTO_REPLY_ENABLED,
+    autoReplyEnabled: await effectiveAutoReplyEnabled(),
     escalationAmountKes: ESCALATION_AMOUNT_KES,
     aiConfigured: ai.configured(),
     aiModel: ai.model,
   });
 });
 
-app.get('/api/config', staffAuth, (req, res) => {
+app.get('/api/config', staffAuth, async (req, res) => {
   res.json({
     success: true,
     data: {
       escalationAmountKes: ESCALATION_AMOUNT_KES,
-      autoReplyEnabled: AUTO_REPLY_ENABLED,
+      autoReplyEnabled: await effectiveAutoReplyEnabled(),
+      autoReplySource: await autoReplySource(),
       channelDefault: 'per-ticket, else WhatsApp if merchant has a phone, else email, else in-app',
       prowlpayApi: prowlpay.baseUrl,
       db: hasDb(),
@@ -102,6 +130,24 @@ app.get('/api/config', staffAuth, (req, res) => {
       aiModel: ai.model,
     },
   });
+});
+
+// Staff-only auto-reply toggle (Settings page). Persists in
+// escalation_config so it survives restarts; env AGENT_AUTO_REPLY_ENABLED
+// remains the default only while no toggle value is stored.
+app.post('/api/config/auto-reply', staffAuth, async (req, res) => {
+  const { enabled } = req.body || {};
+  if (typeof enabled !== 'boolean') {
+    return res.status(400).json({ success: false, message: 'enabled must be a boolean' });
+  }
+  try {
+    await setConfig('auto_reply_enabled', String(enabled));
+  } catch (err) {
+    return res.status(500).json({ success: false, message: `Failed to save auto-reply setting: ${err.message}` });
+  }
+  autoReplyEnabled = enabled;
+  console.log(`[Agent] auto-reply toggled ${enabled ? 'ON' : 'OFF'} by staff`);
+  res.json({ success: true, data: { autoReplyEnabled: enabled, autoReplySource: 'settings-toggle' } });
 });
 
 // ---------------------------------------------------------------- overview
@@ -146,7 +192,7 @@ app.get('/api/overview', staffAuth, async (req, res) => {
         ai,
         config: {
           escalationAmountKes: ESCALATION_AMOUNT_KES,
-          autoReplyEnabled: AUTO_REPLY_ENABLED,
+          autoReplyEnabled: await effectiveAutoReplyEnabled(),
           channelDefault: 'per-ticket, else WhatsApp if merchant has a phone, else email, else in-app',
           prowlpayApi: prowlpay.baseUrl,
           db: hasDb(),
@@ -260,16 +306,16 @@ app.post('/api/tickets/:id/draft', staffAuth, async (req, res) => {
 });
 
 // ---------------------------------------------------------------- auto-reply
-// Guarded: refuses unless AGENT_AUTO_REPLY_ENABLED=true. Even then it only
+// Guarded: refuses unless the effective auto-reply value is true. Even then it only
 // sends when triage says LOW_RISK; anything else is escalated instead.
 // `manual: true` in the body means a staff member approved the draft in the
 // UI — it still requires LOW_RISK triage, and is logged as a manual send.
 app.post('/api/tickets/:id/auto-reply', staffAuth, async (req, res) => {
   try {
-    if (!AUTO_REPLY_ENABLED && !req.body?.manual) {
+    if (!(await effectiveAutoReplyEnabled()) && !req.body?.manual) {
       return res.status(403).json({
         success: false,
-        message: 'Auto-reply is disabled (AGENT_AUTO_REPLY_ENABLED=false). Enable it to let the agent send low-risk replies on its own; staff can still send an approved draft manually.',
+        message: 'Auto-reply is OFF. Turn it on in Settings (auto-reply toggle) to let the agent send low-risk replies on its own; staff can still send an approved draft manually.',
       });
     }
     const { ticket, result } = await runTriage(req.params.id);
@@ -337,6 +383,7 @@ if (fs.existsSync(distDir)) {
 
 initDb().catch((err) => console.error('[Agent DB] init failed, continuing with JSONL fallback:', err.message));
 
-app.listen(PORT, '127.0.0.1', () => {
-  console.log(`[Agent] prowl-agent listening on 127.0.0.1:${PORT} (auto-reply ${AUTO_REPLY_ENABLED ? 'ENABLED' : 'OFF'}, escalation threshold KES ${ESCALATION_AMOUNT_KES})`);
+app.listen(PORT, '127.0.0.1', async () => {
+  const enabled = await effectiveAutoReplyEnabled();
+  console.log(`[Agent] prowl-agent listening on 127.0.0.1:${PORT} (auto-reply ${enabled ? 'ENABLED' : 'OFF'}, escalation threshold KES ${ESCALATION_AMOUNT_KES})`);
 });

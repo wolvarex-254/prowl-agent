@@ -112,4 +112,59 @@ async function getDecisionStats() {
   }
 }
 
-module.exports = { initDb, logDecision, hasDb: () => !!pool, getDecisionStats };
+
+const CONFIG_PATH = path.join(__dirname, '..', 'data', 'config.json');
+
+// Agent-owned key/value config in escalation_config (Postgres), with a
+// JSON file fallback when no DB is configured. Used for the auto-reply
+// toggle ('auto_reply_enabled' -> 'true'/'false') so a staff toggle in
+// Settings survives restarts. Returns the stored string or null.
+function readConfigFile() {
+  try {
+    if (!fs.existsSync(CONFIG_PATH)) return {};
+    return JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')) || {};
+  } catch (err) {
+    console.error('[Agent DB] failed to read config file:', err.message);
+    return {};
+  }
+}
+
+async function getConfig(key) {
+  if (pool) {
+    try {
+      const { rows } = await pool.query('SELECT value FROM escalation_config WHERE key = $1', [key]);
+      return rows.length ? rows[0].value : null;
+    } catch (err) {
+      console.error('[Agent DB] failed to read config, falling back to file:', err.message);
+    }
+  }
+  const cfg = readConfigFile();
+  return cfg[key] == null ? null : String(cfg[key]);
+}
+
+async function setConfig(key, value) {
+  const stored = String(value);
+  if (pool) {
+    try {
+      await pool.query(
+        `INSERT INTO escalation_config (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+        [key, stored],
+      );
+      return;
+    } catch (err) {
+      console.error('[Agent DB] failed to write config, falling back to file:', err.message);
+    }
+  }
+  try {
+    fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+    const cfg = readConfigFile();
+    cfg[key] = stored;
+    fs.writeFileSync(CONFIG_PATH, `${JSON.stringify(cfg, null, 2)}\n`);
+  } catch (err) {
+    console.error('[Agent DB] failed to write config file:', err.message);
+    throw err;
+  }
+}
+
+module.exports = { initDb, logDecision, hasDb: () => !!pool, getDecisionStats, getConfig, setConfig };

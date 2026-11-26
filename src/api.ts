@@ -38,6 +38,8 @@ export const api = {
     localStorage.removeItem('prowl-agent-token');
   },
   config: () => call('/api/config'),
+  setAutoReply: (enabled: boolean) =>
+    call('/api/config/auto-reply', { method: 'POST', body: JSON.stringify({ enabled }) }),
   overview: () => call('/api/overview'),
   listTickets: (params: Record<string, string> = {}) => {
     const q = new URLSearchParams(params).toString();
