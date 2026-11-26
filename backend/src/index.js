@@ -20,6 +20,7 @@ const path = require('path');
 
 const prowlpay = require('./prowlpay');
 const { triage } = require('./triage');
+const ai = require('./ai');
 const { initDb, logDecision, hasDb, getDecisionStats } = require('./db');
 
 const PORT = parseInt(process.env.PORT || '5006', 10);
@@ -83,6 +84,8 @@ app.get('/health', (req, res) => {
     db: hasDb(),
     autoReplyEnabled: AUTO_REPLY_ENABLED,
     escalationAmountKes: ESCALATION_AMOUNT_KES,
+    aiConfigured: ai.configured(),
+    aiModel: ai.model,
   });
 });
 
@@ -95,6 +98,8 @@ app.get('/api/config', staffAuth, (req, res) => {
       channelDefault: 'per-ticket, else WhatsApp if merchant has a phone, else email, else in-app',
       prowlpayApi: prowlpay.baseUrl,
       db: hasDb(),
+      aiConfigured: ai.configured(),
+      aiModel: ai.model,
     },
   });
 });
@@ -205,6 +210,50 @@ app.post('/api/tickets/:id/triage', staffAuth, async (req, res) => {
       channel: result.channel,
     });
     res.json({ success: true, data: { ticketNumber: ticket.ticketNumber, ...result, lookup } });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+});
+
+// ---------------------------------------------------------------- AI draft (NVIDIA)
+// Staff-only, read-only: drafts an AI reply for a ticket using NVIDIA NIM.
+// Never sends anything to a merchant; sending still goes through the
+// guarded auto-reply endpoint below. If triage says ESCALATE, no AI draft
+// is generated and the template draft is not used either - staff handle
+// escalated tickets. If NVIDIA fails, falls back to the rule-based template
+// draft from triage so the UI still has a draft.
+app.post('/api/tickets/:id/draft', staffAuth, async (req, res) => {
+  try {
+    const { ticket, lookup, result } = await runTriage(req.params.id);
+    let aiDraft = null;
+    let aiError = null;
+    if (result.decision === 'LOW_RISK') {
+      try {
+        const out = await ai.draftReply(ticket, lookup);
+        aiDraft = out.draft;
+        await logDecision({
+          ticketId: ticket.id,
+          ticketNumber: ticket.ticketNumber,
+          decision: 'AI_DRAFT',
+          reason: 'NVIDIA draft via ' + out.model,
+          confidence: result.confidence,
+          channel: result.channel,
+        });
+      } catch (err) {
+        aiError = err.message;
+      }
+    }
+    res.json({
+      success: true,
+      data: {
+        ticketNumber: ticket.ticketNumber,
+        triage: result,
+        draftReply: aiDraft || result.draftReply,
+        aiUsed: !!aiDraft,
+        aiModel: ai.model,
+        aiError,
+      },
+    });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message });
   }

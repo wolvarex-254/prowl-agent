@@ -128,3 +128,18 @@ pm2 save
 - Never edits `/var/www/prowlpay` code or money/Daraja code.
 - Never sends a reply or WhatsApp to a real merchant unless auto-reply is
   explicitly enabled (or a staff member approves a draft in the UI).
+
+## AI drafts (NVIDIA NIM)
+- POST /api/tickets/:id/draft (staff auth) runs rule-based triage first,
+  then asks NVIDIA NIM to draft a reply. Draft only - it never sends.
+  If triage says ESCALATE, no AI draft is made. If NVIDIA fails, the
+  template draft from triage is returned instead.
+- Config: NVIDIA_API_KEY, NVIDIA_MODEL
+  (default nvidia/nemotron-3.5-lightning-30b-a3b),
+  NVIDIA_API_BASE_URL (default https://integrate.api.nvidia.com/v1).
+  Code: backend/src/ai.js (OpenAI-compatible /chat/completions).
+- Model verified 2026-11-26 with a real inference call: the old
+  meta/llama-3.1-8b-instruct default is end of life (HTTP 410, EOL
+  2026-08-26); google/gemma-3-12b-it returns 404 for this account;
+  mistralai/mistral-large-4-1t-a52b took about 24s. Nemotron Lightning
+  answered in about 2.8s with a correct draft.
