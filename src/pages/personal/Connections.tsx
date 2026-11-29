@@ -1,6 +1,8 @@
 // PROWL personal connections (Phase 1): Google (Gmail + Calendar) and
-// GitHub App. Connect starts a full-page redirect to the provider; the
-// callback lands back here with ?google= / ?github= and a status.
+// GitHub App. Connect fetches the provider URL with the login token and
+// then navigates the browser to it (a plain link cannot carry the token,
+// so it would land on "Personal login required"). The callback lands
+// back here with ?google= / ?github= and a status.
 // Disconnect revokes tokens server-side and disables the source's rules
 // (they are kept, so they re-enable on reconnect).
 import { useEffect, useState } from 'react';
@@ -15,14 +17,12 @@ const PROVIDERS = [
     name: 'Google',
     desc: 'Gmail + Google Calendar. Read-only — PROWL can read your mail and meetings, never send or change anything.',
     icon: Mail,
-    startUrl: '/api/personal/connections/google/start',
   },
   {
     id: 'github',
     name: 'GitHub',
     desc: 'Pull requests, issues, and CI checks. Read-only, via a GitHub App you install on the repos you choose.',
     icon: GitPullRequest,
-    startUrl: '/api/personal/connections/github/start',
   },
 ] as const;
 
@@ -32,6 +32,7 @@ export default function PersonalConnections() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [connecting, setConnecting] = useState<string | null>(null);
 
   const googleParam = searchParams.get('google');
   const githubParam = searchParams.get('github');
@@ -52,6 +53,19 @@ export default function PersonalConnections() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function connect(provider: string) {
+    setError('');
+    setNotice('');
+    setConnecting(provider);
+    try {
+      const authUrl = await personalApi.startConnect(provider);
+      window.location.href = authUrl;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start connect');
+      setConnecting(null);
+    }
+  }
 
   async function disconnect(provider: string) {
     setError('');
@@ -97,7 +111,7 @@ export default function PersonalConnections() {
         </div>
       ) : (
         <div className="grid md:grid-cols-2 gap-4">
-          {PROVIDERS.map(({ id, name, desc, icon: Icon, startUrl }) => {
+          {PROVIDERS.map(({ id, name, desc, icon: Icon }) => {
             const conn = connectionFor(id);
             const active = conn?.status === 'active';
             return (
@@ -131,9 +145,9 @@ export default function PersonalConnections() {
                       Disconnect {name}
                     </button>
                   ) : (
-                    <a href={startUrl} className="btn-primary w-full justify-center">
-                      Connect {name}
-                    </a>
+                    <button className="btn-primary w-full justify-center" disabled={connecting === id} onClick={() => connect(id)}>
+                      {connecting === id ? 'Connecting\u2026' : `Connect ${name}`}
+                    </button>
                   )}
                 </div>
               </div>

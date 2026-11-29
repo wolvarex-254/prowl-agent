@@ -285,7 +285,7 @@ router.get('/connections/google/start', personalAuth, (req, res) => {
     });
   }
   const state = newOAuthState(req.prowlUser.id, 'google');
-  return res.redirect(getAuthUrl(state));
+  return res.json({ success: true, data: { authUrl: getAuthUrl(state) } });
 });
 
 router.get('/connections/google/callback', async (req, res) => {
@@ -378,7 +378,7 @@ router.get('/connections/github/start', personalAuth, (req, res) => {
     });
   }
   const state = newOAuthState(req.prowlUser.id, 'github');
-  return res.redirect(githubInstallUrl(state));
+  return res.json({ success: true, data: { authUrl: githubInstallUrl(state) } });
 });
 
 router.get('/connections/github/callback', async (req, res) => {

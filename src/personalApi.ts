@@ -83,4 +83,10 @@ export const personalApi = {
     call('/api/personal/connections'),
   disconnect: (provider: string) =>
     call(`/api/personal/connections/${encodeURIComponent(provider)}/disconnect`, { method: 'POST' }),
+  startConnect: async (provider: string): Promise<string> => {
+    const data = await call(`/api/personal/connections/${encodeURIComponent(provider)}/start`);
+    const authUrl = data && data.data && data.data.authUrl;
+    if (typeof authUrl !== 'string' || !authUrl) throw new Error('Could not start connect');
+    return authUrl;
+  },
 };
