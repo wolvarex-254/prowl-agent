@@ -167,4 +167,16 @@ async function setConfig(key, value) {
   }
 }
 
-module.exports = { initDb, logDecision, hasDb: () => !!pool, getDecisionStats, getConfig, setConfig };
+module.exports = { initDb, logDecision, hasDb: () => !!pool, getDecisionStats, getConfig, setConfig, query, getPool };
+
+// Shared query helper for the PROWL personal modules. Throws a clear
+// error when DATABASE_URL is not configured instead of crashing on a
+// null pool — personal routes turn that into a 503.
+async function query(text, params) {
+  if (!pool) throw new Error('DATABASE_URL is not configured');
+  return pool.query(text, params);
+}
+
+function getPool() {
+  return pool;
+}

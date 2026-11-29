@@ -143,3 +143,68 @@ pm2 save
   2026-08-26); google/gemma-3-12b-it returns 404 for this account;
   mistralai/mistral-large-4-1t-a52b took about 24s. Nemotron Lightning
   answered in about 2.8s with a correct draft.
+
+## PROWL Personal — personal alerts agent (Phase 1, foundation)
+
+A second agent under the PROWL brand, for anyone (not just ProwlPay
+merchants): connect Gmail, GitHub, and Calendar, set rules for what is
+worth interrupting you about, and get alerts on WhatsApp. ProwlPay stays
+payments; PROWL is the agent brand. The staff console above is untouched
+— different auth, different routes, different users.
+
+Phase 1 builds the foundation only: DB tables, personal user auth,
+Google OAuth connect, GitHub App install + webhook endpoint, and default
+rules. No alerting, no polling, no WhatsApp sending yet (later phases).
+
+### Run the migration (once, after review)
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/001_prowl_personal.sql
+```
+
+Idempotent (safe to re-run). Creates `prowl_users` (+ preference
+columns), `user_connections`, `alert_rules`, `alert_events`,
+`alert_decisions`, `alert_deliveries`, `digests`, `user_credits`,
+`credit_transactions`, and `github_webhook_deliveries` (dedup for the
+GitHub webhook; not in plan §7, added because dedup needs durable
+storage). No extensions required. Never run against the ProwlPay DB.
+
+### Personal surface
+
+- `/app/signup`, `/app/login` — email + password (bcrypt, 12 rounds),
+  WhatsApp number collected at signup. 30 free credits on signup.
+- `/app` — home: credits, connections, WhatsApp number.
+- `/app/connections` — connect Google (Gmail + Calendar, read-only
+  scopes) and the GitHub App; disconnect revokes tokens and disables the
+  source's rules (kept, so they re-enable on reconnect).
+- Sessions are random tokens in memory (7-day expiry), token in
+  localStorage `prowl-user-token` — separate from the staff token.
+
+### Connect flows
+
+- Google: `GET /api/personal/connections/google/start` (login required)
+  → Google consent → `GET /api/personal/connections/google/callback`.
+  Needs `GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_REDIRECT_URI`
+  and `PROWL_ENCRYPTION_KEY` (AES-256-GCM for stored tokens). Without
+  them the flow answers 503 "not configured yet" — nothing is faked.
+- GitHub: `GET /api/personal/connections/github/start` → App install
+  page → `GET /api/personal/connections/github/callback` with
+  `installation_id`. Needs `GITHUB_APP_SLUG / GITHUB_WEBHOOK_SECRET`.
+- Webhook: `POST /webhooks/github` verifies `X-Hub-Signature-256`
+  (HMAC-SHA256, raw body — mounted before `express.json()` on purpose),
+  dedups on `X-GitHub-Delivery`, acknowledges. Event processing is
+  Phase 2.
+- Connecting a source creates its conservative default rules (plan
+  §4.2): important mail / review requests / CI failures alert instantly,
+  everything else rolls into the 7am digest. Reconnecting never
+  duplicates rules the user already has.
+
+### Still stubbed / blocked (not Phase 1)
+
+- WhatsApp number verification: stubbed to "verify by SMS code" — the
+  number is stored, `whatsapp_verified_at` stays NULL. The inbound
+  webhook flow is a ProwlPay-side addition.
+- GCP OAuth client and GitHub App do not exist yet — create them, then
+  set the env vars in `.env` (see `.env.example`).
+- Alerting, polling, digest sending, and the ProwlPay agent-API WhatsApp
+  send endpoint are later phases.

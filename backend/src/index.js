@@ -24,6 +24,8 @@ const prowlpay = require('./prowlpay');
 const { triage } = require('./triage');
 const ai = require('./ai');
 const { initDb, logDecision, hasDb, getDecisionStats, getConfig, setConfig } = require('./db');
+const personalRoutes = require('./personal/routes');
+const personalWebhook = require('./personal/webhook');
 
 const PORT = parseInt(process.env.PORT || '5006', 10);
 const ESCALATION_AMOUNT_KES = parseInt(process.env.AGENT_ESCALATION_AMOUNT_KES || '50000', 10);
@@ -58,7 +60,18 @@ const ADMIN_PASSWORD = (process.env.AGENT_ADMIN_PASSWORD || '').trim();
 const app = express();
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors());
+
+// PROWL personal GitHub webhook — mounted BEFORE express.json() on purpose:
+// the webhook router uses express.raw() so the HMAC is computed over the
+// exact bytes GitHub sent. If the JSON parser ran first, every signature
+// would fail. (Phase 1: verify + dedup + acknowledge only.)
+app.use('/webhooks', personalWebhook);
+
 app.use(express.json({ limit: '1mb' }));
+
+// PROWL personal routes (/api/personal/*) — separate auth (email+password,
+// prowl_users) from the staff console's single-password auth. Staff routes
+// below are untouched.
 
 // ---------------------------------------------------------------- staff auth
 // v1-only: a single staff password from env (AGENT_ADMIN_PASSWORD). NOT
@@ -99,6 +112,8 @@ app.post('/api/auth/logout', staffAuth, (req, res) => {
   sessions.delete(token);
   res.json({ success: true });
 });
+
+app.use('/api/personal', personalRoutes);
 
 // ---------------------------------------------------------------- health/config
 app.get('/health', async (req, res) => {
